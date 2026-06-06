@@ -1,97 +1,66 @@
-# WebGL Cesium Globe (Python + CesiumJS)
+﻿# Free OSM 3D Terrain + OpenStreetMap Layers
 
-A minimal browser-based 3D globe using CesiumJS with free OpenStreetMap data:
+A minimal FastAPI + CesiumJS viewer focused **only** on:
 
-- OpenStreetMap 2D imagery (no token required)
-- Cesium World Terrain (free Ion tier)
-- Cesium OSM Buildings 3D tiles (free Ion tier)
+- Free public OpenStreetMap raster imagery layers (`tile.openstreetmap.org`)
+- Optional free real 3D globe terrain via Cesium Ion (free account)
 
-The backend is a tiny FastAPI application that serves the static frontend files and securely provides your Cesium Ion token via `/api/config`.
+No MapTiler, no paid assets, no 3D buildings tilesets, no custom flight-path layers.
 
-## Prerequisites
+## Quick Start
 
-- [uv](https://docs.astral.sh/uv/) (strongly recommended)
-- Python 3.12+
-- A free [Cesium Ion](https://ion.cesium.com) account + access token
+```bash
+# 1. copy example env (edit and add your free Ion token if you want terrain)
+cp .env.example .env
 
-## Setup & Run
-
-1. **Extract / clone** this folder.
-
-2. Install dependencies:
-
-   ```powershell
-   cd backend
-   uv pip install -r requirements.txt
-   ```
-
-3. Add your Cesium Ion token:
-
-   ```powershell
-   cd ..                       # go back to the webgl root
-   copy env.example .env
-   ```
-
-   Edit the new `.env` file and insert your token:
-
-   ```env
-   CESIUM_ION_TOKEN=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
-   ```
-
-4. Start the server:
-
-   ```powershell
-   cd backend
-   uv run main.py
-   ```
-
-5. Open this URL in your browser:
-
-   ```
-   http://localhost:9001
-   ```
-
-You should now see a rotatable 3D globe with OSM streets, real terrain elevation, and 3D buildings.
-
-## Project Structure
-
-```
-webgl/
-├── README.md
-├── env.example
-├── .gitignore
-├── backend/
-│   ├── main.py            # FastAPI server + static file serving
-│   └── requirements.txt
-└── frontend/
-    ├── index.html
-    └── app.js             # CesiumJS viewer initialization
+cd backend
+uv run main.py
 ```
 
-## Running Notes
+Open http://localhost:9001
 
-- The server runs on port **9001** by default (changeable in `backend/main.py`).
-- Your Ion token never leaves the backend — the frontend only receives it at runtime.
-- `.env` is gitignored. Every person you share this with will need their own free Cesium Ion token.
+(Optional) To enable terrain:
+- Put your free Cesium Ion token in `.env`
+- Restart the backend
+- Without a token you'll still get fully functional free OSM imagery on a smooth globe.
 
-## Changing the Starting Location
+## Free 3D Terrain
 
-You can edit the default camera position in two places:
+High quality global terrain (elevation) is powered by Cesium World Terrain.
 
-- `backend/main.py` → the `defaultView` returned by `/api/config`
-- `frontend/app.js` → the `flyTo` destination
+1. Sign up for a free Cesium Ion account: https://cesium.com/ion/
+2. Create a new token (the "default" scopes are sufficient)
+3. Copy the token into `.env` as `CESIUM_ION_TOKEN`
+4. Restart the backend
 
-## Sharing This Project
+Without a token the globe renders a smooth WGS84 ellipsoid (no actual terrain relief).
 
-To give this to someone else so they can run it after unzipping:
+**Note:** There is no widely available high-quality global quantized-mesh terrain that is 100% public-domain with no signup in the Cesium ecosystem. The Ion free tier is the simplest reliable way to get real 3D terrain today using OpenStreetMap-adjacent pipelines.
 
-1. Make sure you have a clean folder (no `.venv/` inside).
-2. Recipient does the steps in "Setup & Run" above.
-3. They will need to sign up for a free Cesium Ion account and put their own token in `.env`.
+## OSM Base Imagery
 
-## Planned Enhancements
+Always uses the free official OpenStreetMap tile server:
 
-- Load your existing `waypoints.yaml` / flight paths as polylines and points
-- Layer toggle (imagery / terrain / buildings)
-- Click-to-fly controls
-- Custom 3D tilesets
+`https://tile.openstreetmap.org/`
+
+## Optional Extensions (future)
+
+- Add your own hillshaded or terrain-colored imagery layers from public DEMs
+- Overlay vector tiles from OpenMapTiles self-hosted OSM data (roads, labels, building footprints)
+- Load your self-generated extruded 3D buildings on top of terrain as separate `Cesium3DTileset`
+
+Keep this repo clean by only adding things that stay free and OSM-derived.
+
+## Structure
+
+- `backend/main.py` — serves config with only `CESIUM_ION_TOKEN` + default camera
+- `frontend/` — tiny static Cesium viewer
+- `.env.example` — copy this to `.env` (the only secret for terrain)
+
+## Contributing / Cleanup Philosophy
+
+This repo is intentionally stripped to the essentials you asked for:
+> "free 3d terrain open street map layers"
+
+Any MapTiler, custom 3D buildings, or application-specific features have been removed.
+

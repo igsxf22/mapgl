@@ -1,17 +1,16 @@
-from fastapi import FastAPI
+﻿from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 import os
 from dotenv import load_dotenv
 
-# Load environment variables from .env in webgl root
 load_dotenv(Path(__file__).parent.parent / ".env")
 
-app = FastAPI()
-
+app = FastAPI(title="Free OSM 3D Terrain Viewer")
 
 @app.get("/api/config")
 def get_config():
+    """Only return what's needed for free OSM + optional free Ion terrain."""
     return {
         "cesiumIonToken": os.getenv("CESIUM_ION_TOKEN", ""),
         "defaultView": {
@@ -21,13 +20,10 @@ def get_config():
         }
     }
 
-
-# IMPORTANT: mount static files LAST so the "/" catch-all does not shadow API routes
 frontend_dir = Path(__file__).parent.parent / "frontend"
 app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="static")
 
-
-# Allow simple dev run:   cd webgl/backend && uv run main.py
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("main:app", host="127.0.0.1", port=9001, reload=True)
+

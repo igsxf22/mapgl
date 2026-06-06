@@ -1,0 +1,14 @@
+[project]
+name = "webgl-backend"
+version = "0.1.0"
+description = "FastAPI backend for the free OSM + 3D terrain Cesium viewer"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.95.0",
+    "uvicorn[standard]>=0.21.1",
+    "python-dotenv>=1.0.0",
+]
+
+[tool.uv]
+# Ensures `uv run main.py` (from the backend dir) just works
+# and creates a local .venv automatically on first run.

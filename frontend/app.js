@@ -1,18 +1,14 @@
-﻿// Fetch config, set token, then initialize Cesium with explicit layer setup
-fetch('/api/config')
-  .then(response => {
-    if (!response.ok) throw new Error('Config request failed');
-    return response.json();
-  })
-  .then(async (config) => {
-    console.log('[Cesium] Config loaded. Token present:', !!config.cesiumIonToken);
+﻿fetch("/api/config")
+  .then(r => r.json())
+  .then((config) => {
+    console.log("[Cesium] Config loaded", config);
 
-    const token = config.cesiumIonToken || '';
-    Cesium.Ion.defaultAccessToken = token;
+    const ionToken = (config.cesiumIonToken || "").trim();
+    if (ionToken) {
+      Cesium.Ion.defaultAccessToken = ionToken;
+    }
 
-    // Create viewer with terrain first (do not pass deprecated imageryProvider to constructor)
-    const viewer = new Cesium.Viewer('cesiumContainer', {
-      terrain: Cesium.Terrain.fromWorldTerrain(),
+    const viewer = new Cesium.Viewer("cesiumContainer", {
       baseLayerPicker: false,
       geocoder: false,
       homeButton: false,
@@ -21,47 +17,41 @@ fetch('/api/config')
       animation: false,
       timeline: false,
       fullscreenButton: true,
-      vrButton: false,
-      requestRenderMode: true   // help performance
+      requestRenderMode: true,
+      terrain: ionToken ? Cesium.Terrain.fromWorldTerrain() : undefined,
     });
 
-    console.log('[Cesium] Viewer created');
+    // Always use free OpenStreetMap raster tiles (no API key required)
+    viewer.imageryLayers.removeAll();
+    viewer.imageryLayers.addImageryProvider(
+      new Cesium.OpenStreetMapImageryProvider({
+        url: "https://tile.openstreetmap.org/",
+      })
+    );
 
-    // Explicitly add OpenStreetMap as the base imagery layer
-    try {
-      const osm = new Cesium.OpenStreetMapImageryProvider({
-        url: 'https://a.tile.openstreetmap.org/'
-      });
-      viewer.imageryLayers.addImageryProvider(osm);
-      console.log('[Cesium] OpenStreetMap imagery added');
-    } catch (e) {
-      console.error('[Cesium] Failed to add OSM imagery:', e);
+    if (!ionToken) {
+      console.log(
+        "%c[Free 3D Terrain] No CESIUM_ION_TOKEN provided. Using smooth ellipsoid (no real elevation/terrain). " +
+        "Get a free token at https://cesium.com/ion/ for global World Terrain.",
+        "color: #c80"
+      );
+    } else {
+      console.log("[Free 3D Terrain] Using Cesium World Terrain from Ion (free tier allowed)");
     }
 
-    // Add OSM 3D Buildings (requires valid Ion token)
-    try {
-      const buildings = await Cesium.createOsmBuildings();
-      viewer.scene.primitives.add(buildings);
-      console.log('[Cesium] OSM Buildings added');
-    } catch (e) {
-      console.error('[Cesium] Failed to load OSM Buildings (check token):', e);
-    }
-
-    // Fly to start location
-    const { longitude = -74.0060, latitude = 40.7128, height = 2000 } = config.defaultView || {};
+    const dv = config.defaultView || {};
     viewer.camera.flyTo({
-      destination: Cesium.Cartesian3.fromDegrees(longitude, latitude, height),
+      destination: Cesium.Cartesian3.fromDegrees(
+        dv.longitude || -74.006,
+        dv.latitude || 40.7128,
+        (dv.height || 2000) * 0.7
+      ),
       orientation: {
-        heading: Cesium.Math.toRadians(0),
-        pitch: Cesium.Math.toRadians(-45),
-        roll: 0.0
-      }
+        heading: Cesium.Math.toRadians(15),
+        pitch: Cesium.Math.toRadians(-32),
+        roll: 0,
+      },
     });
-
-    console.log('[Cesium] Ready. If you still see blue, check browser Network tab for failed tile requests.');
   })
-  .catch(error => {
-    console.error('[Cesium] Initialization failed:', error);
-    // Fallback basic viewer so user can at least see something
-    new Cesium.Viewer('cesiumContainer');
-  });
+  .catch(console.error);
+
