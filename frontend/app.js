@@ -1,7 +1,7 @@
 ﻿// frontend/app.js
 fetch("/api/config")
   .then(r => r.json())
-  .then((config) => {
+  .then(async (config) => {
     console.log("[Cesium] Config loaded", config);
 
     const ionToken = (config.cesiumIonToken || "").trim();
@@ -22,22 +22,57 @@ fetch("/api/config")
       terrain: ionToken ? Cesium.Terrain.fromWorldTerrain() : undefined,
     });
 
+    // ============================================
+    // Basemap Selection
+    // ============================================
     viewer.imageryLayers.removeAll();
-    viewer.imageryLayers.addImageryProvider(
-      new Cesium.OpenStreetMapImageryProvider({
-        url: "https://tile.openstreetmap.org/",
-      })
-    );
 
-    if (!ionToken) {
-      console.log("%c[Free 3D Terrain] No CESIUM_ION_TOKEN provided. Using smooth ellipsoid.", "color: #c80");
+    const basemap = (config.basemap || "street").toLowerCase();
+
+    if (basemap === "satellite" && ionToken) {
+        try {
+            const imageryProvider = await Cesium.IonImageryProvider.fromAssetId(2);
+            viewer.imageryLayers.addImageryProvider(imageryProvider);
+            console.log("%c[Basemap] Cesium Ion satellite", "color:#0a0");
+        } catch (e) {
+            console.error("[Basemap] Failed to load Ion imagery:", e);
+            // Fallback to street map
+            viewer.imageryLayers.addImageryProvider(
+                new Cesium.UrlTemplateImageryProvider({
+                    url: "https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png"
+                })
+            );
+        }
+    } else {
+        viewer.imageryLayers.addImageryProvider(
+            new Cesium.UrlTemplateImageryProvider({
+                url: "https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png",
+                credit: "© OpenStreetMap contributors, © CARTO"
+            })
+        );
+        console.log("%c[Basemap] Street map (Carto)", "color:#0a0");
     }
 
     // ============================================
-    // WebRTC Telemetry Handling (Simplified)
+    // Cesium OSM Buildings
     // ============================================
+    if (ionToken) {
+      try {
+        const osmBuildings = await Cesium.createOsmBuildingsAsync();
+        osmBuildings.maximumScreenSpaceError = config.buildingSSE ?? 24;
+        osmBuildings.dynamicScreenSpaceError = config.buildingDynamicError ?? true;
+        viewer.scene.primitives.add(osmBuildings);
+        console.log("%c[Cesium] OSM Buildings loaded", "color:#0a0");
+      } catch (e) {
+        console.error("[Cesium] Failed to load OSM Buildings:", e);
+      }
+    } else {
+      console.log("%c[Buildings] Skipped — add CESIUM_ION_TOKEN", "color:#c80");
+    }
 
-    let currentView = null;
+    // ============================================
+    // Telemetry + WebRTC
+    // ============================================
 
     function applyTelemetry(telemetry) {
       if (!telemetry || !telemetry.platform) return;
@@ -54,25 +89,14 @@ fetch("/api/config")
         destination: destination,
         orientation: { heading, pitch, roll }
       });
-
-      currentView = telemetry;
     }
 
     window.applyTelemetry = applyTelemetry;
 
-    // ============================================
-    // WebRTC Answerer
-    // ============================================
-
     let webrtcPC = null;
 
     window.connectTelemetry = async function connectTelemetry(sessionId) {
-      if (!sessionId) {
-        console.error("Usage: window.connectTelemetry('<session_id>')");
-        return;
-      }
-
-      console.log("[WebRTC] connecting as answerer for session", sessionId);
+      if (!sessionId) return console.error("Usage: window.connectTelemetry('<session_id>')");
 
       webrtcPC = new RTCPeerConnection({
         iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
@@ -90,33 +114,16 @@ fetch("/api/config")
 
       webrtcPC.ondatachannel = (event) => {
         const channel = event.channel;
-        console.log("[WebRTC] received DataChannel:", channel.label);
-
         channel.onmessage = (ev) => {
-          try {
-            const msg = JSON.parse(ev.data);
-            applyTelemetry(msg);
-          } catch (err) {
-            console.warn("[WebRTC] bad telemetry packet", err);
-          }
+          try { applyTelemetry(JSON.parse(ev.data)); } catch (_) {}
         };
-
-        channel.onopen = () => {
-          console.log("%c[WebRTC] DataChannel OPEN — live telemetry active", "color:#0a0");
-          if (window.stopRestTelemetry) window.stopRestTelemetry();
-        };
+        channel.onopen = () => window.stopRestTelemetry && window.stopRestTelemetry();
       };
 
-      const sessResp = await fetch(`/webrtc/session/${sessionId}`);
-      const sess = await sessResp.json();
-
-      if (!sess.offer) {
-        console.error("[WebRTC] no offer found for that session.");
-        return;
-      }
+      const sess = await (await fetch(`/webrtc/session/${sessionId}`)).json();
+      if (!sess.offer) return;
 
       await webrtcPC.setRemoteDescription({ type: "offer", sdp: sess.offer });
-
       const answer = await webrtcPC.createAnswer();
       await webrtcPC.setLocalDescription(answer);
 
@@ -125,46 +132,25 @@ fetch("/api/config")
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sdp: answer.sdp }),
       });
-
-      console.log("[WebRTC] answer posted for session", sessionId);
     };
-
-    // ============================================
-    // REST Fallback Polling
-    // ============================================
 
     let _restInterval = null;
-
-    window.startRestTelemetry = function startRestTelemetry(targetHz) {
+    window.startRestTelemetry = function (targetHz) {
       if (_restInterval) return;
       const hz = Number.isFinite(targetHz) ? targetHz : (config.telemetryHz || 20);
-      const intervalMs = Math.max(20, Math.round(1000 / hz));
-      console.log(`[Telemetry] starting REST fallback (~${intervalMs}ms @ ${hz} Hz)`);
-
+      const ms = Math.max(20, Math.round(1000 / hz));
       _restInterval = setInterval(async () => {
         try {
-          const r = await fetch("/webrtc/last-telemetry");
-          const data = await r.json();
-          if (data && data.platform) {
-            applyTelemetry(data);
-          }
+          const data = await (await fetch("/webrtc/last-telemetry")).json();
+          if (data.platform) applyTelemetry(data);
         } catch (_) {}
-      }, intervalMs);
+      }, ms);
     };
+    window.stopRestTelemetry = () => { clearInterval(_restInterval); _restInterval = null; };
 
-    window.stopRestTelemetry = function stopRestTelemetry() {
-      if (_restInterval) {
-        clearInterval(_restInterval);
-        _restInterval = null;
-        console.log("[Telemetry] stopped REST fallback");
-      }
-    };
-
-    // Auto-start REST fallback
     window.startRestTelemetry(config.telemetryHz);
-
     window.cesiumViewer = viewer;
 
-    console.log("[Cesium] Ready. Run sender_test.py then window.connectTelemetry('...') for WebRTC.");
+    console.log("[Cesium] Ready.");
   })
   .catch(console.error);

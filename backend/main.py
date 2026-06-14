@@ -18,7 +18,6 @@ print(f"[backend] Loaded TELEMETRY_HZ={os.getenv('TELEMETRY_HZ', '20')} (from .e
 # ============================================
 
 class PlatformTelemetry(BaseModel):
-    """Absolute platform pose (from external producer)."""
     lat: float
     lon: float
     alt: float
@@ -28,23 +27,17 @@ class PlatformTelemetry(BaseModel):
 
 
 class MountTelemetry(BaseModel):
-    """Relative mount / gimbal attitude."""
     roll: float
     pitch: float
     yaw: float
 
 
 class CameraTelemetry(BaseModel):
-    """Camera parameters."""
     fov: float
     mode: float = 0.0
 
 
 class TelemetryMessage(BaseModel):
-    """
-    Canonical telemetry packet. Must contain exactly 24 float values total:
-    platform(6) + mount1(3) + mount2(3) + camera(2) + aux(10)
-    """
     platform: PlatformTelemetry
     mount1: MountTelemetry
     mount2: MountTelemetry
@@ -52,11 +45,7 @@ class TelemetryMessage(BaseModel):
     aux: Optional[Dict[str, float]] = None
 
 
-# In-memory last-known telemetry (for REST fallback)
 _last_webrtc_telemetry: Optional[TelemetryMessage] = None
-
-
-# WebRTC signaling state
 webrtc_sessions: Dict[str, Dict[str, Any]] = {}
 
 
@@ -72,6 +61,9 @@ def get_config():
     return {
         "cesiumIonToken": os.getenv("CESIUM_ION_TOKEN", ""),
         "telemetryHz": float(os.getenv("TELEMETRY_HZ", 20)),
+        "buildingSSE": float(os.getenv("BUILDING_MAX_SCREEN_SPACE_ERROR", 24)),
+        "buildingDynamicError": os.getenv("BUILDING_DYNAMIC_SCREEN_SPACE_ERROR", "true").lower() == "true",
+        "basemap": os.getenv("BASEMAP", "street").lower(),
     }
 
 
@@ -131,7 +123,6 @@ async def post_telemetry(msg: TelemetryMessage):
     return {"status": "stored"}
 
 
-# Static frontend
 frontend_dir = Path(__file__).parent.parent / "frontend"
 app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="static")
 
