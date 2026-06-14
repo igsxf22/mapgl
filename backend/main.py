@@ -1,13 +1,82 @@
-﻿from fastapi import FastAPI
+﻿
+
+
+
+
+
+
+from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from typing import Optional
+from typing import Optional, Dict, Any
 from pathlib import Path
 import os
+import uuid
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 
+print(f"[backend] Loaded TELEMETRY_HZ={os.getenv('TELEMETRY_HZ', '20')} (from .env or default). This controls the value in /api/config and the REST fallback poll rate.")
+
+
+# ============================================
+# PHASE 1: WebRTC Telemetry Models + Signaling
+# ============================================
+
+class PlatformTelemetry(BaseModel):
+    """Absolute platform pose (from external producer / vendor SDK)."""
+    lat: float
+    lon: float
+    alt: float
+    roll: float
+    pitch: float
+    yaw: float
+
+
+class MountTelemetry(BaseModel):
+    """Relative mount / gimbal attitude (additive to platform)."""
+    roll: float
+    pitch: float
+    yaw: float
+
+
+class CameraTelemetry(BaseModel):
+    """Camera parameters and mode."""
+    fov: float
+    mode: int = 0
+
+
+class TelemetryMessage(BaseModel):
+    """
+    Canonical telemetry packet transmitted over WebRTC DataChannel.
+
+    Full-state per tick (small JSON object). Matches the exact structure the
+    user defined for external Python producers.
+    """
+    platform: PlatformTelemetry
+    mount1: Optional[MountTelemetry] = None
+    mount2: Optional[MountTelemetry] = None
+    camera: CameraTelemetry
+    aux: Optional[Dict[str, Any]] = None
+
+
+# Simple in-memory last-known telemetry (for debugging / fallback GETs)
+_last_webrtc_telemetry: Optional[TelemetryMessage] = None
+
+
+# --------------------------------------------
+# Minimal WebRTC Signaling State (REST only for Phase 1)
+# --------------------------------------------
+webrtc_sessions: Dict[str, Dict[str, Any]] = {}
+
+
+def generate_session_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+# ============================================
+# Legacy models (still present for Cesium /api/config bootstrap + transition)
+# ============================================
 
 class Platform(BaseModel):
     """A moving platform (drone, aircraft, vehicle, etc).
@@ -24,6 +93,7 @@ class Platform(BaseModel):
     heading: float = 0.0              # yaw / track (degrees, clockwise from North)
     pitch: float = 0.0                # nose up positive
     roll: float = 0.0
+
 
 
 class Camera(BaseModel):
@@ -103,6 +173,7 @@ def get_config():
     """
     return {
         "cesiumIonToken": os.getenv("CESIUM_ION_TOKEN", ""),
+        "telemetryHz": float(os.getenv("TELEMETRY_HZ", 20)),
         "platform": _current_platform.model_dump(),
         "camera": _current_camera.model_dump(),
         # Convenience for older/unaware clients (derived from platform)
@@ -200,8 +271,78 @@ def get_state():
     }
 
 
+# ============================================
+# WebRTC Signaling + Telemetry Ingestion Endpoints (Phase 1)
+# ============================================
+
+@app.post("/webrtc/offer")
+async def post_webrtc_offer(payload: Dict[str, Any]):
+    """
+    Phase 1 minimal signaling.
+    External Python sender (aiortc) or the browser can post an SDP offer.
+    Returns a short session_id the other peer can use.
+    """
+    session_id = generate_session_id()
+    webrtc_sessions[session_id] = {
+        "offer": payload.get("sdp"),
+        "answer": None,
+        "ice_candidates": [],
+    }
+    return {"session_id": session_id}
+
+
+@app.post("/webrtc/answer/{session_id}")
+async def post_webrtc_answer(session_id: str, payload: Dict[str, Any]):
+    """The answering peer posts its SDP answer."""
+    sess = webrtc_sessions.get(session_id)
+    if not sess:
+        return {"error": "session not found"}, 404
+    sess["answer"] = payload.get("sdp")
+    return {"status": "ok"}
+
+
+@app.post("/webrtc/ice/{session_id}")
+async def post_webrtc_ice(session_id: str, payload: Dict[str, Any]):
+    """Both peers post ICE candidates here."""
+    sess = webrtc_sessions.get(session_id)
+    if not sess:
+        return {"error": "session not found"}, 404
+    candidates = payload.get("candidates") or [payload]
+    sess.setdefault("ice_candidates", []).extend(candidates)
+    return {"status": "ok"}
+
+
+@app.get("/webrtc/session/{session_id}")
+async def get_webrtc_session(session_id: str):
+    """Lightweight polling endpoint so both peers can discover offer/answer/ICE."""
+    sess = webrtc_sessions.get(session_id)
+    if not sess:
+        return {"error": "session not found"}, 404
+    return sess
+
+
+@app.get("/webrtc/last-telemetry")
+async def get_last_webrtc_telemetry():
+    """Debug helper: return the most recent telemetry message received."""
+    if _last_webrtc_telemetry is None:
+        return {"message": "no telemetry received yet"}
+    return _last_webrtc_telemetry.model_dump()
+
+
+# Temporary ingestion endpoint (for early testing).
+# In the real Phase 1 flow this will be replaced by the DataChannel receiver.
+@app.post("/webrtc/telemetry")
+async def post_telemetry(msg: TelemetryMessage):
+    """Accept a full TelemetryMessage (used by sender until DataChannel is wired)."""
+    global _last_webrtc_telemetry
+    _last_webrtc_telemetry = msg
+    # For now just store it; later we will also push this to the browser over the DataChannel.
+    return {"status": "stored", "session_telemetry": True}
+
+
 frontend_dir = Path(__file__).parent.parent / "frontend"
 app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="static")
+
 
 
 if __name__ == "__main__":

@@ -19,10 +19,13 @@ uv run main.py
 
 Open http://localhost:9001
 
-(Optional) To enable terrain:
-- Put your free Cesium Ion token in `.env`
+(Optional) To enable terrain / change telemetry rate:
+- Put your free Cesium Ion token in `.env` as `CESIUM_ION_TOKEN`
+- Optionally add `TELEMETRY_HZ=20` (or 15 / 30 / etc.) in `.env` to control live update speed
 - Restart the backend
 - Without a token you'll still get fully functional free OSM imagery on a smooth globe.
+
+`TELEMETRY_HZ` is read by both the backend config endpoint and the test sender (`sender_test.py`). The browser uses the value for the REST fallback rate.
 
 ## Free 3D Terrain
 
@@ -181,16 +184,17 @@ The current built-in `composeAbsoluteView` and `/api/state` "effective" field us
 
 ### Test / Demo Script
 
-A ready-to-run tour that demonstrates the separation is in `scripts/animate_camera.py`.
+A ready-to-run tour that demonstrates the separation is in `backend/scripts/animate_camera.py`.
 
-Run it in a **separate terminal** while the backend is running:
+Run it from inside the `backend` directory (in a separate terminal):
 
 ```bash
-python scripts/animate_camera.py
+cd backend
+uv run python scripts/animate_camera.py
 
 # Custom options
-python scripts/animate_camera.py --interval 2.8 --cycles 2
-python scripts/animate_camera.py --host http://localhost:9001 --list   # show waypoints
+uv run python scripts/animate_camera.py --interval 2.8 --cycles 2
+uv run python scripts/animate_camera.py --host http://localhost:9001 --list   # show waypoints
 ```
 
 It independently animates the platform along a global route while occasionally changing the relative camera/gimbal angles (and even the mounting offset).
@@ -200,22 +204,6 @@ Excellent for testing live control, terrain following, or external automation br
 ## Optional Extensions (future)
 
 - Add your own hillshaded or terrain-colored imagery layers from public DEMs
-- Overlay vector tiles from OpenMapTiles self-hosted OSM data (roads, labels, building footprints)
-- Load your self-generated extruded 3D buildings on top of terrain as separate `Cesium3DTileset`
-
-Keep this repo clean by only adding things that stay free and OSM-derived.
-
-## Structure
-
-- `backend/main.py` — `Platform` + `Camera` models + `/api/platform`, `/api/camera`, `/api/state`
-- `frontend/` — tiny static Cesium viewer (now composes platform + relative camera)
-- `scripts/animate_camera.py` — demo that drives both platform and relative camera
-- `.env.example` — copy this to `.env` (the only secret for terrain)
-
-## Combined State
-
-`GET /api/state` returns everything in one response:
-
 ```json
 {
   "platform": { ...absolute position + attitude... },
@@ -233,3 +221,4 @@ This repo is intentionally stripped to the essentials you asked for:
 
 Any MapTiler, custom 3D buildings, or application-specific features have been removed.
 
+web

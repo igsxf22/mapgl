@@ -120,8 +120,9 @@
     }
 
     /**
-     * Fast / immediate camera update for live telemetry or polling from external scripts.
-     * Uses setView (no animation) so the view tracks a moving platform in real time.
+     * Fast / immediate camera update for live telemetry.
+     * Just applies every telemetry packet that arrives (from REST polling or DataChannel).
+     * The poll rate (or sender rate) is controlled directly by TELEMETRY_HZ.
      */
     function applyLiveView(platform, cam) {
       const abs = composeAbsoluteView(platform, cam);
@@ -141,37 +142,11 @@
       });
     }
 
-    // Initial (smooth) load
+    // Initial (smooth) load using the config values
     applyView(currentPlatform, currentCamera);
 
-    // === Live polling for external scripts (now uses immediate updates for real-time feel) ===
-    async function pollState() {
-      try {
-        const [platRes, camRes] = await Promise.all([
-          fetch("/api/platform", { cache: "no-store" }),
-          fetch("/api/camera", { cache: "no-store" }),
-        ]);
-        if (!platRes.ok || !camRes.ok) return;
-
-        const latestPlatform = await platRes.json();
-        const latestCamera = await camRes.json();
-
-        currentPlatform = latestPlatform;
-        currentCamera = latestCamera;
-
-        // Use fast immediate update so external scripts (like sender_test.py)
-        // produce smooth orbiting instead of slow flyTo animations.
-        applyLiveView(latestPlatform, latestCamera);
-      } catch (e) {
-        // silent (network blips are fine)
-      }
-    }
-
-    function startPolling() {
-      // Faster interval is now fine because we use setView instead of expensive flyTo
-      setInterval(pollState, 250);
-    }
-    startPolling();
+    // NOTE: Legacy polling to /api/platform + /api/camera has been removed.
+    // We are now WebRTC-only for real-time control (DataChannel or the /webrtc/telemetry fallback).
 
     // Expose helpers for console / external control
     window.cesiumViewer = viewer;
@@ -191,8 +166,8 @@
     };
 
     console.log("[Platform + Camera] Model active. Platform carries absolute position + attitude; camera is relative.");
-    console.log("Initial state can come from /api/state, /api/config, or separate platform+camera.");
-    console.log("Live control: PATCH /api/platform + /api/camera  (recommended)");
+    console.log("Real-time updates now come exclusively via WebRTC (DataChannel preferred) or the /webrtc/telemetry fallback.");
+    console.log("Legacy direct PATCH to /api/platform + /api/camera is no longer used for live control.");
 
     // ============================================
     // PHASE 1: WebRTC Telemetry Receiver
@@ -239,8 +214,6 @@
         currentPlatform = mapped.platform;
         currentCamera = mapped.camera;
 
-        // Use live/immediate update for high-rate WebRTC telemetry.
-        // flyTo (used by the old polling path) is too slow for 10-20Hz live tracking.
         applyLiveView(mapped.platform, mapped.camera);
 
         _telemetryCount++;
@@ -296,6 +269,9 @@
 
         channel.onopen = () => {
           console.log("%c[WebRTC] telemetry DataChannel OPEN — you should now see movement + logs", "color:#0a0");
+          // Stop the REST fallback now that the low-latency path is live.
+          // (Prevents duplicate applies and extra HTTP traffic.)
+          if (window.stopRestTelemetry) window.stopRestTelemetry();
         };
       };
 
@@ -333,9 +309,11 @@
     // This is now started automatically for a smoother "just run the test sender" experience.
     let _restTelemetryInterval = null;
 
-    window.startRestTelemetry = function startRestTelemetry() {
+    window.startRestTelemetry = function startRestTelemetry(targetHz) {
       if (_restTelemetryInterval) return; // already running
-      console.log("[Telemetry] starting fast REST fallback (~120ms) from /webrtc/last-telemetry");
+      const hz = Number.isFinite(targetHz) ? targetHz : (config.telemetryHz || 20);
+      const intervalMs = Math.max(20, Math.round(1000 / hz));
+      console.log(`[Telemetry] starting fast REST fallback (~${intervalMs}ms @ ${hz} Hz) from /webrtc/last-telemetry`);
       _restTelemetryInterval = setInterval(async () => {
         try {
           const r = await fetch("/webrtc/last-telemetry");
@@ -344,7 +322,7 @@
             applyTelemetry(data);
           }
         } catch (_) {}
-      }, 120);
+      }, intervalMs);
     };
 
     window.stopRestTelemetry = function stopRestTelemetry() {
@@ -355,17 +333,17 @@
       }
     };
 
-    // Auto-start the fast path by default. This makes external scripts (sender_test.py etc.)
-    // produce smooth real-time camera motion without any manual console commands.
-    // You can still use full WebRTC DataChannel with window.connectTelemetry() later if desired.
-    // Call window.stopRestTelemetry() if you prefer the pure legacy polling or manual control.
-    window.startRestTelemetry();
+    // Auto-start using the rate from the server (TELEMETRY_HZ in .env).
+    // For true lowest-latency 20 fps, run the connectTelemetry() command printed by the sender.
+    const configuredHz = config.telemetryHz || 20;
+    window.startRestTelemetry(configuredHz);
 
-    console.log("=== Live Telemetry + Platform+Camera ready (smoother real-time updates) ===");
-    console.log("• External scripts (e.g. sender_test.py) now produce smooth motion automatically");
-    console.log("• Fast REST fallback is auto-started (~120ms updates)");
-    console.log("• For full WebRTC DataChannel: window.connectTelemetry('the-session-id')");
-    console.log("• Stop the auto-fast path if needed: window.stopRestTelemetry()");
-    console.log("Helpers: window.applyLiveView(p, c) | window.applyView(p, c) (animated) | window.applyTelemetry(msg)");
+    console.log("=== WebRTC-only Telemetry + Platform+Camera ===");
+    console.log("• Run sender_test.py, then paste the printed connectTelemetry('...') line into this console.");
+    console.log("• That opens a true WebRTC DataChannel for ~20 fps smooth orbiting.");
+    console.log("• The page also auto-starts a REST fallback (polls /webrtc/last-telemetry) so motion works even");
+    console.log("  before you click connect (lower latency once DataChannel is up).");
+    console.log("• No more legacy /api/platform + /api/camera polling.");
+    console.log("Helpers: window.applyLiveView(p, c) | window.applyView(p, c) (smooth fly) | window.applyTelemetry(msg)");
   })
   .catch(console.error);

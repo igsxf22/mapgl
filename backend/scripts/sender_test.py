@@ -1,46 +1,63 @@
 #!/usr/bin/env python3
 """
-Test sender: 360° Orbit around New York City / Central Park
+Test sender: 360° Orbit around New York City / Central Park (WebRTC-only)
 
 Simulates a drone flying a smooth circular orbit around Central Park
 while keeping the camera (mount1) pointed at the center of the park.
 
-This uses the same WebRTC DataChannel + signaling as the main sender,
-so it works with the current frontend (window.connectTelemetry).
+Rate is controlled via TELEMETRY_HZ in your .env (default 20 Hz).
 
 Usage (from backend/ directory):
     uv run python scripts/sender_test.py
 
-It will print a session_id that you paste into the browser console.
+Then in the browser console run the printed `window.connectTelemetry(...)` line
+for lowest-latency updates.
 """
 
 import asyncio
 import json
 import math
+import os
 import time
 from typing import Optional
+from pathlib import Path
 
 import aiohttp
 from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCDataChannel
+from dotenv import load_dotenv
 
 BACKEND_URL = "http://127.0.0.1:9001"
+
+# Load .env so we can configure the telemetry rate from the project .env
+load_dotenv()
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+
+# Target update rate for the orbit demo (Hz).
+# Set TELEMETRY_HZ=20 (or 30, 15, etc.) in your .env
+TELEMETRY_HZ = float(os.getenv("TELEMETRY_HZ", "20"))
+UPDATE_INTERVAL = 1.0 / TELEMETRY_HZ if TELEMETRY_HZ > 0 else 0.05
+
+
+def _log_rate():
+    print(f"[orbit_sender] TELEMETRY_HZ from .env (or default) = {TELEMETRY_HZ:.1f}")
+    print(f"[orbit_sender] UPDATE_INTERVAL = {UPDATE_INTERVAL*1000:.0f} ms  → posting every tick to both DataChannel and /webrtc/telemetry")
 
 # ===================== ORBIT PARAMETERS =====================
 # Center: Central Park, New York
 CENTER_LAT = 40.7829
 CENTER_LON = -73.9654
 
-ORBIT_RADIUS_METERS = 950.0          # ~950m radius for a nice visible circle
-ORBIT_ALTITUDE = 165.0               # meters
-ORBIT_PERIOD_SECONDS = 38.0          # time for one full 360° orbit (demo-friendly)
+ORBIT_RADIUS_METERS = 950.0          # pure constant circle — simple test only
+ORBIT_ALTITUDE = 180.0
+ORBIT_PERIOD_SECONDS = 120.0         # slow steady orbit (adjust only if you want visibly faster circling)
 
-# Camera look angle (relative)
-BASE_CAMERA_PITCH = -58.0            # looking quite down at the park
-CAMERA_PITCH_VARIATION = 6.0         # gentle oscillation
+# Camera look angle (relative) — completely fixed, zero variance as requested
+BASE_CAMERA_PITCH = -60.0
+CAMERA_PITCH_VARIATION = 0.0
 
-# Platform motion feel
-PLATFORM_PITCH = 1.5
-PLATFORM_ROLL_AMPLITUDE = 6.0
+# Platform — completely fixed, zero motion "feel" or realism
+PLATFORM_PITCH = 0.0
+PLATFORM_ROLL_AMPLITUDE = 0.0
 
 
 def _meters_to_degrees(lat: float, radius_m: float):
@@ -70,22 +87,19 @@ def get_current_telemetry() -> dict:
     # Direction of motion is angle + 90° (counter-clockwise orbit)
     plat_yaw = math.degrees(angle + math.pi / 2) % 360.0
 
-    # Slight body motion for visual interest
-    plat_pitch = PLATFORM_PITCH + 1.2 * math.sin(angle * 1.7)
-    plat_roll = PLATFORM_ROLL_AMPLITUDE * math.sin(angle * 2.3)
+    # Pure fixed values — no sin, no "life", no variance (plain test only)
+    plat_pitch = PLATFORM_PITCH
+    plat_roll = PLATFORM_ROLL_AMPLITUDE
 
-    # --- Keep camera (mount1) pointed at Central Park center ---
-    # Compute absolute bearing we want the camera to point
+    # --- Keep camera (mount1) pointed at Central Park center (predictable) ---
     d_lat = CENTER_LAT - plat_lat
     d_lon = CENTER_LON - plat_lon
     target_bearing = math.degrees(math.atan2(d_lon, d_lat)) % 360.0
 
-    # Relative yaw = what we add to platform yaw so total points at center
-    # We want (plat_yaw + mount_yaw) ≈ target_bearing
-    mount_yaw = (target_bearing - plat_yaw + 180.0) % 360.0 - 180.0   # -180..180 range
+    # Relative yaw adjustment to point camera at center (this one must vary or the camera won't track)
+    mount_yaw = (target_bearing - plat_yaw + 180.0) % 360.0 - 180.0
 
-    # Camera pitch looking down at the park (with a little life)
-    mount_pitch = BASE_CAMERA_PITCH + CAMERA_PITCH_VARIATION * math.sin(angle * 0.9)
+    mount_pitch = BASE_CAMERA_PITCH
     mount_roll = 0.0
 
     return {
@@ -143,34 +157,7 @@ async def poll_session(session: aiohttp.ClientSession, session_id: str, timeout:
     return None
 
 
-async def send_legacy_update(http: aiohttp.ClientSession, tele: dict):
-    """Drive the old /api/platform + /api/camera so the default legacy polling in the viewer sees movement."""
-    p = tele["platform"]
-    m = tele.get("mount1") or {}
-
-    # Map new telemetry → old platform format
-    platform_legacy = {
-        "latitude": p["lat"],
-        "longitude": p["lon"],
-        "height": p["alt"],
-        "heading": p["yaw"],
-        "pitch": p["pitch"],
-        "roll": p["roll"],
-    }
-
-    # Map to old relative camera format
-    camera_legacy = {
-        "pitch": m.get("pitch", -55),
-        "heading": m.get("yaw", 0),
-        "roll": m.get("roll", 0),
-        "offset_down": 0.4,
-    }
-
-    try:
-        await http.patch(f"{BACKEND_URL}/api/platform", json=platform_legacy)
-        await http.patch(f"{BACKEND_URL}/api/camera", json=camera_legacy)
-    except Exception:
-        pass
+# (legacy send_legacy_update removed – pure WebRTC now)
 
 
 # ===================== MAIN SENDER =====================
@@ -217,55 +204,50 @@ async def run_sender():
 
         print("\n" + "=" * 50)
         print(f"[orbit_sender] SESSION ID = {session_id}")
-        print("For full WebRTC (high rate): In browser console run:")
+        print("To get real-time updates via WebRTC DataChannel (rate controlled by TELEMETRY_HZ):")
         print(f"    window.connectTelemetry('{session_id}')")
-        print("For quick movement via legacy polling (works without console call):")
-        print("    Just watch the viewer — this script now also updates /api/platform + /api/camera")
+        print("The script posts every tick to /webrtc/telemetry (usable via the frontend REST fallback).")
         print("=" * 50 + "\n")
 
-        # === Always send legacy + fallback telemetry immediately ===
-        # This makes the default viewer polling show movement even without calling connectTelemetry.
+        _log_rate()
+
         async def telemetry_sender():
             send_counter = 0
             while True:
                 try:
                     telemetry = get_current_telemetry()
 
-                    # 1. Legacy path — default viewer polling (every 1.1s) will pick this up
-                    await send_legacy_update(http, telemetry)
+                    # Always update the REST fallback (for people who haven't clicked connect yet)
+                    await http.post(f"{BACKEND_URL}/webrtc/telemetry", json=telemetry)
 
-                    # 2. New telemetry REST fallback
-                    if send_counter % 60 == 0:
-                        await http.post(f"{BACKEND_URL}/webrtc/telemetry", json=telemetry)
-
-                    # 3. If DataChannel is ready, send over it too
+                    # Preferred real-time path: DataChannel (20 Hz)
                     if channel.readyState == "open":
                         channel.send(json.dumps(telemetry))
 
                     send_counter += 1
-                    if send_counter % 40 == 0:
-                        print(f"[orbit_sender] Sent {send_counter} updates. yaw={telemetry['platform']['yaw']:.1f}° mount_yaw={telemetry.get('mount1',{}).get('yaw',0):.1f}°")
+                    if send_counter % int(TELEMETRY_HZ * 2) == 0:
+                        print(f"[orbit_sender] sent {send_counter} updates @ {TELEMETRY_HZ:.1f} Hz")
 
                 except Exception as e:
                     print("[orbit_sender] send error:", e)
 
-                await asyncio.sleep(0.12)  # ~8 Hz updates — good for demo
+                await asyncio.sleep(UPDATE_INTERVAL)
 
         # Start background sending right away
         asyncio.create_task(telemetry_sender())
 
-        # === Optional WebRTC DataChannel part (non-blocking) ===
-        print("[orbit_sender] Waiting up to 30s for browser to connect via WebRTC (optional for better rate)...")
+        # Wait for browser to complete the WebRTC handshake
+        print("[orbit_sender] Waiting up to 30s for browser to call connectTelemetry()...")
 
         try:
             remote = await asyncio.wait_for(poll_session(http, session_id), timeout=30.0)
             if remote and remote.get("answer"):
                 await pc.setRemoteDescription({"sdp": remote["answer"], "type": "answer"})
-                print("[orbit_sender] WebRTC connected! Now sending over DataChannel too.")
+                print("[orbit_sender] WebRTC DataChannel connected — sending at configured rate.")
             else:
-                print("[orbit_sender] No WebRTC answer — still sending via legacy + REST fallback.")
+                print("[orbit_sender] No DataChannel yet — REST fallback will be used.")
         except asyncio.TimeoutError:
-            print("[orbit_sender] WebRTC wait timed out — movement should still work via legacy polling.")
+            print("[orbit_sender] WebRTC connection not established (REST fallback will be used).")
 
 
 if __name__ == "__main__":
