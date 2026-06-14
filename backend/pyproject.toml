@@ -7,7 +7,11 @@ dependencies = [
     "fastapi>=0.95.0",
     "uvicorn[standard]>=0.21.1",
     "python-dotenv>=1.0.0",
+    "aiortc>=1.10.0",   # WebRTC client (used by scripts/webrtc_sender.py)
+    "aiohttp>=3.9.0",   # For async signaling HTTP calls in webrtc_sender.py
 ]
+
+
 
 [tool.uv]
 # Ensures `uv run main.py` (from the backend dir) just works

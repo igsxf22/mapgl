@@ -102,6 +102,15 @@ def get_current_telemetry() -> dict:
     mount_pitch = BASE_CAMERA_PITCH
     mount_roll = 0.0
 
+    # Build aux with only floats so that the full packet has exactly 24 floats:
+    #   platform=6 + mount1=3 + mount2=3 + camera=2 + aux=10  → 24
+    aux = {
+        "orbit_angle_deg": round(math.degrees(angle) % 360, 1),
+    }
+    # pad with generic aux floats until we hit 24 total floats in the message
+    for i in range(9):
+        aux[f"aux_{i:02d}"] = 0.0
+
     return {
         "platform": {
             "lat": round(plat_lat, 6),
@@ -116,15 +125,16 @@ def get_current_telemetry() -> dict:
             "pitch": round(mount_pitch, 1),
             "yaw": round(mount_yaw, 1),
         },
-        "mount2": None,
+        "mount2": {
+            "roll": 0.0,
+            "pitch": 0.0,
+            "yaw": 0.0,
+        },
         "camera": {
             "fov": 62.0,
-            "mode": 0,
+            "mode": 0.0,
         },
-        "aux": {
-            "orbit_angle_deg": round(math.degrees(angle) % 360, 1),
-            "target": "central_park",
-        },
+        "aux": aux,
     }
 
 
@@ -226,7 +236,7 @@ async def run_sender():
 
                     send_counter += 1
                     if send_counter % int(TELEMETRY_HZ * 2) == 0:
-                        print(f"[orbit_sender] sent {send_counter} updates @ {TELEMETRY_HZ:.1f} Hz")
+                        print(f"[orbit_sender] sent {send_counter} updates @ {TELEMETRY_HZ:.1f} Hz (24-float packet)")
 
                 except Exception as e:
                     print("[orbit_sender] send error:", e)
