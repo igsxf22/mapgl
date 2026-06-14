@@ -64,6 +64,8 @@ def get_config():
         "buildingSSE": float(os.getenv("BUILDING_MAX_SCREEN_SPACE_ERROR", 24)),
         "buildingDynamicError": os.getenv("BUILDING_DYNAMIC_SCREEN_SPACE_ERROR", "true").lower() == "true",
         "basemap": os.getenv("BASEMAP", "street").lower(),
+        "canvasWidth": int(os.getenv("CANVAS_WIDTH", 0)) or None,
+        "canvasHeight": int(os.getenv("CANVAS_HEIGHT", 0)) or None,
     }
 
 
