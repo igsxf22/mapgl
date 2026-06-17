@@ -10,11 +10,11 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 
-print(f"[backend] Loaded TELEMETRY_HZ={os.getenv('TELEMETRY_HZ', '20')} (from .env or default). This controls the REST fallback poll rate.")
+print(f"[backend] Loaded TELEMETRY_HZ={os.getenv('TELEMETRY_HZ', '20')}")
 
 
 # ============================================
-# WebRTC Telemetry Models + Signaling
+# WebRTC Telemetry Models
 # ============================================
 
 class PlatformTelemetry(BaseModel):
@@ -53,6 +53,10 @@ def generate_session_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
+# ============================================
+# MJPEG Video Stream Variables
+# ============================================
+
 app = FastAPI(title="Free OSM 3D Terrain Viewer")
 
 
@@ -64,15 +68,12 @@ def get_config():
         "buildingSSE": float(os.getenv("BUILDING_MAX_SCREEN_SPACE_ERROR", 24)),
         "buildingDynamicError": os.getenv("BUILDING_DYNAMIC_SCREEN_SPACE_ERROR", "true").lower() == "true",
         "basemap": os.getenv("BASEMAP", "street").lower(),
-        "canvasWidth": int(os.getenv("CANVAS_WIDTH", 0)) or None,
-        "canvasHeight": int(os.getenv("CANVAS_HEIGHT", 0)) or None,
+                "canvasWidth": int(os.getenv("CANVAS_WIDTH", 0)) or None,
+                "canvasHeight": int(os.getenv("CANVAS_HEIGHT", 0)) or None,
     }
 
 
-# ============================================
-# WebRTC Signaling + Telemetry Endpoints
-# ============================================
-
+# WebRTC endpoints
 @app.post("/webrtc/offer")
 async def post_webrtc_offer(payload: Dict[str, Any]):
     session_id = generate_session_id()
@@ -125,6 +126,7 @@ async def post_telemetry(msg: TelemetryMessage):
     return {"status": "stored"}
 
 
+# Static frontend
 frontend_dir = Path(__file__).parent.parent / "frontend"
 app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="static")
 

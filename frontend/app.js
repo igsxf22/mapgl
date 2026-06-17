@@ -9,7 +9,6 @@ fetch("/api/config")
       Cesium.Ion.defaultAccessToken = ionToken;
     }
 
-    // Apply fixed canvas size if configured
     const container = document.getElementById("cesiumContainer");
     if (config.canvasWidth && config.canvasHeight) {
       container.style.width = config.canvasWidth + "px";
@@ -31,46 +30,35 @@ fetch("/api/config")
       terrain: ionToken ? Cesium.Terrain.fromWorldTerrain() : undefined,
     });
 
-    // ============================================
-    // Basemap Selection
-    // ============================================
+    // Basemap
     viewer.imageryLayers.removeAll();
-
     const basemap = (config.basemap || "street").toLowerCase();
 
     if (basemap === "satellite" && ionToken) {
       try {
         const imageryProvider = await Cesium.IonImageryProvider.fromAssetId(2);
         viewer.imageryLayers.addImageryProvider(imageryProvider);
-        console.log("%c[Basemap] Cesium Ion satellite", "color:#0a0");
       } catch (e) {
         console.error("[Basemap] Failed to load Ion imagery:", e);
       }
     } else {
       viewer.imageryLayers.addImageryProvider(
         new Cesium.UrlTemplateImageryProvider({
-          url: "https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png",
-          credit: "© OpenStreetMap contributors, © CARTO"
+          url: "https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png"
         })
       );
-      console.log("%c[Basemap] Street map (Carto)", "color:#0a0");
     }
 
-    // ============================================
-    // Cesium OSM Buildings
-    // ============================================
+    // Buildings
     if (ionToken) {
       try {
         const osmBuildings = await Cesium.createOsmBuildingsAsync();
         osmBuildings.maximumScreenSpaceError = config.buildingSSE ?? 24;
         osmBuildings.dynamicScreenSpaceError = config.buildingDynamicError ?? true;
         viewer.scene.primitives.add(osmBuildings);
-        console.log("%c[Cesium] OSM Buildings loaded", "color:#0a0");
       } catch (e) {
         console.error("[Cesium] Failed to load OSM Buildings:", e);
       }
-    } else {
-      console.log("%c[Buildings] Skipped — add CESIUM_ION_TOKEN", "color:#c80");
     }
 
     // ============================================
@@ -117,10 +105,12 @@ fetch("/api/config")
 
       webrtcPC.ondatachannel = (event) => {
         const channel = event.channel;
-        channel.onmessage = (ev) => {
-          try { applyTelemetry(JSON.parse(ev.data)); } catch (_) {}
-        };
-        channel.onopen = () => window.stopRestTelemetry && window.stopRestTelemetry();
+        if (channel.label === "telemetry") {
+          channel.onmessage = (ev) => {
+            try { applyTelemetry(JSON.parse(ev.data)); } catch (_) {}
+          };
+          channel.onopen = () => window.stopRestTelemetry && window.stopRestTelemetry();
+        }
       };
 
       const sess = await (await fetch(`/webrtc/session/${sessionId}`)).json();
@@ -152,8 +142,8 @@ fetch("/api/config")
     window.stopRestTelemetry = () => { clearInterval(_restInterval); _restInterval = null; };
 
     window.startRestTelemetry(config.telemetryHz);
-    window.cesiumViewer = viewer;
 
+    window.cesiumViewer = viewer;
     console.log("[Cesium] Ready.");
   })
   .catch(console.error);
