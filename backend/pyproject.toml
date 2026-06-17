@@ -9,6 +9,7 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "aiortc>=1.10.0",   # WebRTC client (used by scripts/webrtc_sender.py)
     "aiohttp>=3.9.0",   # For async signaling HTTP calls in webrtc_sender.py
+    "pillow>=10.0.0",   # JPEG encoding for MJPEG stream output
 ]
 
 

@@ -1,4 +1,4 @@
-# backend/scripts/sender_test.py
+# backend/scripts/rest_sender.py
 """
 Simple dev telemetry sender (REST fallback).
 

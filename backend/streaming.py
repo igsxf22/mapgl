@@ -1,11 +1,13 @@
 import asyncio
+import io
 import logging
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc import RTCIceCandidate, RTCPeerConnection, RTCSessionDescription
+from aiortc.sdp import candidate_from_sdp
 
 
 LOGGER = logging.getLogger("mapgl.streaming")
@@ -14,9 +16,9 @@ LOGGER = logging.getLogger("mapgl.streaming")
 async def wait_for_ice_complete(
     peer_connection: RTCPeerConnection,
     timeout: float = 5.0,
-) -> None:
+) -> bool:
     if peer_connection.iceGatheringState == "complete":
-        return
+        return True
 
     complete = asyncio.Event()
 
@@ -25,7 +27,12 @@ async def wait_for_ice_complete(
         if peer_connection.iceGatheringState == "complete":
             complete.set()
 
-    await asyncio.wait_for(complete.wait(), timeout=timeout)
+    try:
+        await asyncio.wait_for(complete.wait(), timeout=timeout)
+    except asyncio.TimeoutError:
+        return False
+
+    return True
 
 
 class FramePublisher:
@@ -48,6 +55,82 @@ class NullFramePublisher(FramePublisher):
                 self.frame_count,
                 frame.width,
                 frame.height,
+            )
+
+
+class MjpegFrameHub:
+    def __init__(self, jpeg_quality: int = 80) -> None:
+        self.jpeg_quality = max(1, min(95, jpeg_quality))
+        self._condition = asyncio.Condition()
+        self._frame_id = 0
+        self._jpeg: bytes | None = None
+        self._updated_at: float | None = None
+        self._width: int | None = None
+        self._height: int | None = None
+
+    async def update(self, jpeg: bytes, width: int, height: int) -> None:
+        async with self._condition:
+            self._frame_id += 1
+            self._jpeg = jpeg
+            self._width = width
+            self._height = height
+            self._updated_at = time.time()
+            self._condition.notify_all()
+
+    async def wait_for_frame(
+        self,
+        last_frame_id: int,
+        timeout: float = 15.0,
+    ) -> tuple[int, bytes] | None:
+        async with self._condition:
+            if self._frame_id <= last_frame_id:
+                try:
+                    await asyncio.wait_for(self._condition.wait(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    return None
+
+            if self._jpeg is None:
+                return None
+
+            return self._frame_id, self._jpeg
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "frame_id": self._frame_id,
+            "has_frame": self._jpeg is not None,
+            "updated_at": self._updated_at,
+            "width": self._width,
+            "height": self._height,
+            "jpeg_quality": self.jpeg_quality,
+        }
+
+
+class MjpegFramePublisher(FramePublisher):
+    def __init__(self, frame_hub: MjpegFrameHub) -> None:
+        self.frame_hub = frame_hub
+        self.frame_count = 0
+
+    async def publish_frame(self, frame: Any) -> None:
+        image = frame.to_image()
+        width, height = image.size
+
+        buffer = io.BytesIO()
+        image.save(
+            buffer,
+            format="JPEG",
+            quality=self.frame_hub.jpeg_quality,
+            optimize=False,
+        )
+
+        self.frame_count += 1
+        await self.frame_hub.update(buffer.getvalue(), width, height)
+
+        if self.frame_count == 1 or self.frame_count % 120 == 0:
+            LOGGER.info(
+                "published mjpeg frame %s (%sx%s)",
+                self.frame_count,
+                width,
+                height,
             )
 
 
@@ -114,7 +197,7 @@ class BrowserStreamService:
 
         @peer_connection.on("connectionstatechange")
         async def _on_connectionstatechange() -> None:
-            if peer_connection.connectionState in {"failed", "closed"}:
+            if peer_connection.connectionState in {"failed", "closed", "disconnected"}:
                 await self.close_session(session_id)
 
         await peer_connection.setRemoteDescription(
@@ -122,7 +205,12 @@ class BrowserStreamService:
         )
         answer = await peer_connection.createAnswer()
         await peer_connection.setLocalDescription(answer)
-        await wait_for_ice_complete(peer_connection)
+        ice_complete = await wait_for_ice_complete(peer_connection, timeout=10.0)
+        if not ice_complete:
+            LOGGER.warning(
+                "ICE gathering timed out for browser stream session %s; replying with partial candidates",
+                session_id,
+            )
 
         return {
             "session_id": session_id,
@@ -150,3 +238,49 @@ class BrowserStreamService:
             return
 
         await session.close()
+
+    async def add_remote_ice_candidates(
+        self,
+        session_id: str,
+        candidates: list[dict[str, Any]],
+    ) -> int:
+        session = self._sessions.get(session_id)
+        if session is None:
+            raise KeyError(session_id)
+
+        added = 0
+        for candidate_data in candidates:
+            candidate_sdp = candidate_data.get("candidate")
+            if not candidate_sdp:
+                continue
+
+            try:
+                parsed = candidate_from_sdp(candidate_sdp.replace("candidate:", "", 1))
+                ice_candidate = RTCIceCandidate(
+                    component=parsed.component,
+                    foundation=parsed.foundation,
+                    ip=parsed.host,
+                    port=parsed.port,
+                    priority=parsed.priority,
+                    protocol=parsed.transport,
+                    type=parsed.type,
+                    relatedAddress=parsed.related_address,
+                    relatedPort=parsed.related_port,
+                    sdpMid=candidate_data.get("sdpMid"),
+                    sdpMLineIndex=candidate_data.get("sdpMLineIndex"),
+                    tcpType=parsed.tcptype,
+                )
+                await session.peer_connection.addIceCandidate(ice_candidate)
+                added += 1
+            except Exception:
+                LOGGER.warning(
+                    "skipping malformed remote ICE candidate for stream session %s",
+                    session_id,
+                )
+
+        return added
+
+    async def close_all_sessions(self) -> None:
+        session_ids = list(self._sessions.keys())
+        for session_id in session_ids:
+            await self.close_session(session_id)

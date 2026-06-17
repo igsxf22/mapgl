@@ -1,5 +1,7 @@
 ﻿# backend/main.py
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from typing import Optional, Dict, Any
@@ -8,8 +10,12 @@ import os
 import uuid
 from dotenv import load_dotenv
 
-from stream_models import BrowserPublishAnswer, BrowserPublishOffer
-from streaming import BrowserStreamService
+from stream_models import (
+    BrowserIceCandidates,
+    BrowserPublishAnswer,
+    BrowserPublishOffer,
+)
+from streaming import BrowserStreamService, MjpegFrameHub, MjpegFramePublisher
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 
@@ -50,7 +56,8 @@ class TelemetryMessage(BaseModel):
 
 _last_webrtc_telemetry: Optional[TelemetryMessage] = None
 webrtc_sessions: Dict[str, Dict[str, Any]] = {}
-browser_streams = BrowserStreamService()
+mjpeg_frame_hub = MjpegFrameHub(jpeg_quality=int(os.getenv("MJPEG_QUALITY", "80")))
+browser_streams = BrowserStreamService(publisher=MjpegFramePublisher(mjpeg_frame_hub))
 
 
 def generate_session_id() -> str:
@@ -61,19 +68,33 @@ def generate_session_id() -> str:
 # MJPEG Video Stream Variables
 # ============================================
 
-app = FastAPI(title="Free OSM 3D Terrain Viewer")
+
+@asynccontextmanager
+async def app_lifespan(_app: FastAPI):
+    try:
+        yield
+    finally:
+        await browser_streams.close_all_sessions()
+
+
+app = FastAPI(title="Free OSM 3D Terrain Viewer", lifespan=app_lifespan)
 
 
 @app.get("/api/config")
 def get_config():
+    basemap = os.getenv("BASEMAP", "street").lower()
+    if basemap == "cesium":
+        basemap = "satellite"
+
     return {
         "cesiumIonToken": os.getenv("CESIUM_ION_TOKEN", ""),
         "telemetryHz": float(os.getenv("TELEMETRY_HZ", 20)),
+        "mjpegUrl": "/stream/video.mjpeg",
         "buildingSSE": float(os.getenv("BUILDING_MAX_SCREEN_SPACE_ERROR", 24)),
         "buildingDynamicError": os.getenv("BUILDING_DYNAMIC_SCREEN_SPACE_ERROR", "true").lower() == "true",
-        "basemap": os.getenv("BASEMAP", "street").lower(),
-                "canvasWidth": int(os.getenv("CANVAS_WIDTH", 0)) or None,
-                "canvasHeight": int(os.getenv("CANVAS_HEIGHT", 0)) or None,
+        "basemap": basemap,
+        "canvasWidth": int(os.getenv("CANVAS_WIDTH", 0)) or None,
+        "canvasHeight": int(os.getenv("CANVAS_HEIGHT", 0)) or None,
     }
 
 
@@ -121,12 +142,65 @@ async def post_browser_stream_offer(payload: BrowserPublishOffer):
     return await browser_streams.accept_browser_offer(payload.sdp)
 
 
+@app.post("/stream/browser/ice/{session_id}")
+async def post_browser_stream_ice(session_id: str, payload: BrowserIceCandidates):
+    try:
+        added = await browser_streams.add_remote_ice_candidates(
+            session_id,
+            [candidate.model_dump() for candidate in payload.candidates],
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="session not found")
+
+    return {"status": "ok", "added": added}
+
+
+@app.get("/stream/browser/mjpeg")
+async def get_browser_stream_mjpeg_info():
+    return mjpeg_frame_hub.snapshot()
+
+
 @app.get("/stream/browser/{session_id}")
 async def get_browser_stream_session(session_id: str):
     snapshot = browser_streams.get_session_snapshot(session_id)
     if snapshot is None:
         raise HTTPException(status_code=404, detail="session not found")
     return snapshot
+
+
+@app.get("/stream/video.mjpeg")
+async def get_mjpeg_video_stream():
+    boundary = "frame"
+
+    async def mjpeg_generator():
+        last_frame_id = 0
+
+        while True:
+            next_frame = await mjpeg_frame_hub.wait_for_frame(last_frame_id, timeout=15.0)
+            if next_frame is None:
+                continue
+
+            frame_id, jpeg = next_frame
+            last_frame_id = frame_id
+
+            header = (
+                f"--{boundary}\r\n"
+                "Content-Type: image/jpeg\r\n"
+                f"Content-Length: {len(jpeg)}\r\n\r\n"
+            ).encode("ascii")
+
+            yield header
+            yield jpeg
+            yield b"\r\n"
+
+    return StreamingResponse(
+        mjpeg_generator(),
+        media_type=f"multipart/x-mixed-replace; boundary={boundary}",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+        },
+    )
 
 
 @app.get("/webrtc/last-telemetry")
