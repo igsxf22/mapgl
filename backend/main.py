@@ -1,5 +1,5 @@
 ﻿# backend/main.py
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from typing import Optional, Dict, Any
@@ -7,6 +7,9 @@ from pathlib import Path
 import os
 import uuid
 from dotenv import load_dotenv
+
+from stream_models import BrowserPublishAnswer, BrowserPublishOffer
+from streaming import BrowserStreamService
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 
@@ -47,6 +50,7 @@ class TelemetryMessage(BaseModel):
 
 _last_webrtc_telemetry: Optional[TelemetryMessage] = None
 webrtc_sessions: Dict[str, Dict[str, Any]] = {}
+browser_streams = BrowserStreamService()
 
 
 def generate_session_id() -> str:
@@ -89,7 +93,7 @@ async def post_webrtc_offer(payload: Dict[str, Any]):
 async def post_webrtc_answer(session_id: str, payload: Dict[str, Any]):
     sess = webrtc_sessions.get(session_id)
     if not sess:
-        return {"error": "session not found"}, 404
+        raise HTTPException(status_code=404, detail="session not found")
     sess["answer"] = payload.get("sdp")
     return {"status": "ok"}
 
@@ -98,7 +102,7 @@ async def post_webrtc_answer(session_id: str, payload: Dict[str, Any]):
 async def post_webrtc_ice(session_id: str, payload: Dict[str, Any]):
     sess = webrtc_sessions.get(session_id)
     if not sess:
-        return {"error": "session not found"}, 404
+        raise HTTPException(status_code=404, detail="session not found")
     candidates = payload.get("candidates") or [payload]
     sess.setdefault("ice_candidates", []).extend(candidates)
     return {"status": "ok"}
@@ -108,8 +112,21 @@ async def post_webrtc_ice(session_id: str, payload: Dict[str, Any]):
 async def get_webrtc_session(session_id: str):
     sess = webrtc_sessions.get(session_id)
     if not sess:
-        return {"error": "session not found"}, 404
+        raise HTTPException(status_code=404, detail="session not found")
     return sess
+
+
+@app.post("/stream/browser/offer", response_model=BrowserPublishAnswer)
+async def post_browser_stream_offer(payload: BrowserPublishOffer):
+    return await browser_streams.accept_browser_offer(payload.sdp)
+
+
+@app.get("/stream/browser/{session_id}")
+async def get_browser_stream_session(session_id: str):
+    snapshot = browser_streams.get_session_snapshot(session_id)
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    return snapshot
 
 
 @app.get("/webrtc/last-telemetry")

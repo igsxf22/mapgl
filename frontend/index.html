@@ -15,10 +15,64 @@
             padding: 0;
             overflow: hidden;
         }
+        #stream-controls {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            z-index: 999;
+            display: flex;
+            gap: 10px;
+            font-family: sans-serif;
+        }
+        .stream-btn {
+            padding: 10px 16px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            background-color: white;
+            color: #333;
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: background-color 0.2s;
+        }
+        .stream-btn:hover {
+            background-color: #f0f0f0;
+        }
+        .stream-btn:active {
+            background-color: #e0e0e0;
+        }
+        .stream-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            background-color: #f5f5f5;
+        }
+        #stream-status {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            z-index: 999;
+            background: white;
+            padding: 10px 16px;
+            border-radius: 4px;
+            border: 1px solid #ccc;
+            font-family: sans-serif;
+            font-size: 13px;
+            color: #666;
+        }
+        #stream-status.active {
+            background-color: #e8f5e9;
+            border-color: #4caf50;
+            color: #2e7d32;
+        }
     </style>
 </head>
 <body>
     <div id="cesiumContainer"></div>
+    <div id="stream-controls">
+        <button id="stream-start-btn" class="stream-btn">Start Stream</button>
+        <button id="stream-stop-btn" class="stream-btn" disabled>Stop Stream</button>
+    </div>
+    <div id="stream-status">Stream: offline</div>
     <script src="app.js"></script>
 </body>
 </html>
