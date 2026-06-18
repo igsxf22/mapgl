@@ -21,13 +21,6 @@ The system uses **WebRTC DataChannel** (preferred) or REST fallback.
 
 See [RELAY_README.md](RELAY_README.md) for the full protocol, the exact 24-float packet format, signaling flow, and integration examples.
 
-Recommended sender: `backend/scripts/rest_sender.py`
-
-In the browser console after starting the sender:
-```js
-window.connectTelemetry("your-session-id-here")
-```
-
 Telemetry dev scripts:
 - `backend/scripts/rest_sender.py` (REST fallback)
 - `backend/scripts/webrtc_sender.py` (WebRTC DataChannel telemetry)
